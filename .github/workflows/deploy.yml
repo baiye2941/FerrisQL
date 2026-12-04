@@ -2,8 +2,19 @@ name: "Deploy"
 
 on:
   push:
-    tag:
-      - v*
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号(tag)"
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
 
 jobs:
   Deploy:
