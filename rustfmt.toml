@@ -1,0 +1,2 @@
+edition = "2024"
+style_edition = "2024" # 格式化采用 Rust 2024 风格

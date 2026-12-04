@@ -1,0 +1,4 @@
+[toolchain]
+channel = "stable"                 # 使用 最新稳定版 Rust编译器
+profile = "minimal"
+components = ["rustfmt", "clippy"]

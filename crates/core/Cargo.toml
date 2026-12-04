@@ -1,0 +1,15 @@
+[package]
+name = "ferrisql-core"
+version.workspace = true      # 继承 [workspace.package] 里的 version
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+base64 = { workspace = true }
+sqlparser = { workspace = true }
+
+[lints]
+workspace = true              # 继承根上的 lints
