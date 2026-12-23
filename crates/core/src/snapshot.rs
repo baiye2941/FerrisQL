@@ -1,16 +1,23 @@
-use crate::compare::{CompareVerdict, DiffKind, DiffReport, compare_multiset};
-use crate::{Cell, ColumnMeta, ColumnNamePolicy, JudgeConfig, ResultSet, Row};
-use serde::Serialize;
-use std::collections::BTreeMap;
+//! DML 题目的多表快照比较
+//!
+//! [`snapshot_compare`] 按表名配对快照，复用多重集合比较核心
+//! 快照始终要求列名一致，单侧存在的表按缺失或多出的整表报告
 
-/// 对一张表的完整观察。Worker 必须包含全部列（包括显式主键），并在构造
-/// 该值之前按表声明的键对行排序。
+use crate::compare::{
+    CompareError, CompareVerdict, DiffKind, DiffReport, compare_validated_multiset, validate_rows,
+};
+use crate::{Cell, ColumnMeta, ColumnNamePolicy, JudgeConfig, Row};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// 一张表的完整观察，Worker 必须提供全部列和行
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TableSnapshot {
+    /// 表名，作为快照配对的键，两侧同名快照才会互相比较
     pub table: String,
-    /// 即使 `rows` 为空，列元数据也必须提供。从第一行推断模式会让两张不兼容的
-    /// 空表看起来相等，也会丢失 DML 题目的主键和类型约定。
+    /// 列元数据；空表也必须提供，以便比较列结构
     pub columns: Vec<ColumnMeta>,
+    /// 已规范化、已排序的行，每行宽度必须与 `columns` 一致
     pub rows: Vec<Vec<Cell>>,
 }
 
@@ -24,104 +31,120 @@ impl TableSnapshot {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct TableDiff {
-    pub table: String,
-    pub report: DiffReport,
-}
-
-/// 比较所有被观察的表，而不只是 `affected_rows` 指向的表。这样可以发现
-/// UPDATE 影响了预期行数却改错主键的情况，也能发现语句误改了关联表。
+/// 比较完整表集合，发现错误写入、遗漏表和关联表改动
+///
+/// 两侧先校验行形状和重复表名，再按表名配对，同名表按多重集合比较并要求
+/// 列名一致；单侧存在的表记为行差异
 pub fn snapshot_compare(
     expected: &[TableSnapshot],
     actual: &[TableSnapshot],
-) -> (CompareVerdict, DiffReport) {
+    config: &JudgeConfig,
+) -> Result<(CompareVerdict, DiffReport), CompareError> {
+    validate_snapshots(expected, "expected")?;
+    validate_snapshots(actual, "actual")?;
+
+    let limit = config.max_diff_samples;
+    let mut aggregate = empty_snapshot_report(expected, actual);
+    let mut duplicates = duplicate_tables(expected);
+    duplicates.extend(duplicate_tables(actual));
+    if !duplicates.is_empty() {
+        aggregate.truncated = duplicates.len() > limit;
+        aggregate.duplicate_tables = duplicates
+            .into_iter()
+            .take(limit)
+            .map(str::to_owned)
+            .collect();
+        return Ok((CompareVerdict::Wa, aggregate));
+    }
+
     let expected_map: BTreeMap<_, _> = expected
         .iter()
-        .map(|item| (item.table.clone(), item))
+        .map(|item| (item.table.as_str(), item))
         .collect();
     let actual_map: BTreeMap<_, _> = actual
         .iter()
-        .map(|item| (item.table.clone(), item))
+        .map(|item| (item.table.as_str(), item))
         .collect();
-    let mut aggregate = empty_snapshot_report(expected, actual);
     let mut all_equal = true;
 
-    for (table, expected_table) in &expected_map {
+    for (&table, expected_table) in &expected_map {
         match actual_map.get(table) {
             Some(actual_table) => {
-                let expected_set = snapshot_result(expected_table);
-                let actual_set = snapshot_result(actual_table);
-                let config = JudgeConfig {
-                    column_name_policy: ColumnNamePolicy::Exact,
-                    ..JudgeConfig::default()
-                };
-                let (verdict, report) = compare_multiset(&expected_set, &actual_set, &config);
-                if verdict == CompareVerdict::Wa {
-                    all_equal = false;
-                    merge_report(&mut aggregate, report);
-                }
+                let verdict = compare_validated_multiset(
+                    &expected_table.columns,
+                    &expected_table.rows,
+                    &actual_table.columns,
+                    &actual_table.rows,
+                    ColumnNamePolicy::Exact,
+                    limit,
+                    &mut aggregate,
+                );
+                all_equal &= verdict == CompareVerdict::Ac;
             }
             None => {
                 all_equal = false;
-                aggregate.missing.push(crate::RowSample {
-                    row: Row::new(vec![Cell::Text(table.clone())]),
-                    count: 1,
-                });
+                aggregate.record_row_diff(1, 0, limit, || table_row(table));
             }
         }
     }
-    for table in actual_map.keys() {
+    for &table in actual_map.keys() {
         if !expected_map.contains_key(table) {
             all_equal = false;
-            aggregate.extra.push(crate::RowSample {
-                row: Row::new(vec![Cell::Text(table.clone())]),
-                count: 1,
-            });
+            aggregate.record_row_diff(0, 1, limit, || table_row(table));
         }
     }
 
-    if !all_equal {
-        aggregate.kind = DiffKind::Snapshot;
-    }
-    (
+    Ok((
         if all_equal {
             CompareVerdict::Ac
         } else {
             CompareVerdict::Wa
         },
         aggregate,
-    )
+    ))
 }
 
-fn snapshot_result(snapshot: &TableSnapshot) -> ResultSet {
-    ResultSet::new(
-        snapshot.columns.clone(),
-        snapshot.rows.iter().cloned().map(Row::new).collect(),
-    )
+/// 校验一组快照的行形状，并在错误上下文中标明侧别和表名
+fn validate_snapshots(snapshots: &[TableSnapshot], side: &str) -> Result<(), CompareError> {
+    for snapshot in snapshots {
+        validate_rows(
+            snapshot.rows.iter().map(Vec::as_slice),
+            &snapshot.columns,
+            || format!("{side} snapshot `{}`", snapshot.table),
+        )?;
+    }
+    Ok(())
 }
 
+/// 返回重复表名的去重升序集合
+fn duplicate_tables(snapshots: &[TableSnapshot]) -> BTreeSet<&str> {
+    let mut seen = BTreeSet::new();
+    snapshots
+        .iter()
+        .map(|snapshot| snapshot.table.as_str())
+        .filter(|&table| !seen.insert(table))
+        .collect()
+}
+
+/// 将表名包装为单单元格行
+fn table_row(table: &str) -> Row {
+    Row::new(vec![Cell::Text(table.to_owned())])
+}
+
+/// 创建按侧汇总行数的空快照报告
 fn empty_snapshot_report(expected: &[TableSnapshot], actual: &[TableSnapshot]) -> DiffReport {
-    let expected_set = ResultSet::new(Vec::new(), Vec::new());
-    let actual_set = ResultSet::new(Vec::new(), Vec::new());
-    let mut report = DiffReport::new_for_snapshot(&expected_set, &actual_set);
-    report.expected_rows = expected.iter().map(|table| table.rows.len() as u32).sum();
-    report.actual_rows = actual.iter().map(|table| table.rows.len() as u32).sum();
-    report
+    DiffReport::new(
+        DiffKind::Snapshot,
+        0,
+        0,
+        total_rows(expected),
+        total_rows(actual),
+    )
 }
 
-fn merge_report(target: &mut DiffReport, source: DiffReport) {
-    target.missing.extend(source.missing);
-    target.extra.extend(source.extra);
-    target.duplicates.extend(source.duplicates);
-    target.type_mismatches.extend(source.type_mismatches);
-    target.truncated |= source.truncated;
-    if target.column_mismatch.is_none() {
-        target.column_mismatch = source.column_mismatch;
-    }
-    if target.first_mismatch.is_none() {
-        target.first_mismatch = source.first_mismatch;
-    }
+/// 汇总所有快照的总行数
+fn total_rows(tables: &[TableSnapshot]) -> usize {
+    tables.iter().map(|table| table.rows.len()).sum()
 }
 
 #[cfg(test)]
@@ -135,11 +158,20 @@ mod tests {
             .collect()
     }
 
+    fn snapshot_compare(
+        expected: &[TableSnapshot],
+        actual: &[TableSnapshot],
+        config: &JudgeConfig,
+    ) -> (CompareVerdict, DiffReport) {
+        super::snapshot_compare(expected, actual, config)
+            .unwrap_or_else(|error| panic!("valid snapshots should compare: {error}"))
+    }
+
     #[test]
     fn empty_tables_compare_their_declared_columns() {
         let expected = [TableSnapshot::new("students", columns(2), Vec::new())];
         let actual = [TableSnapshot::new("students", columns(3), Vec::new())];
-        let (verdict, report) = snapshot_compare(&expected, &actual);
+        let (verdict, report) = snapshot_compare(&expected, &actual, &JudgeConfig::default());
 
         assert_eq!(verdict, CompareVerdict::Wa);
         assert_eq!(report.kind, DiffKind::Snapshot);
@@ -166,7 +198,7 @@ mod tests {
             schema,
             vec![vec![Cell::Text("2".into()), Cell::Text("Ada".into())]],
         )];
-        let (verdict, report) = snapshot_compare(&expected, &actual);
+        let (verdict, report) = snapshot_compare(&expected, &actual, &JudgeConfig::default());
 
         assert_eq!(verdict, CompareVerdict::Wa);
         assert_eq!(report.kind, DiffKind::Snapshot);
@@ -181,7 +213,73 @@ mod tests {
         let (verdict, _) = snapshot_compare(
             std::slice::from_ref(&snapshot),
             std::slice::from_ref(&snapshot),
+            &JudgeConfig::default(),
         );
         assert_eq!(verdict, CompareVerdict::Ac);
+    }
+
+    #[test]
+    fn snapshot_comparison_rejects_rows_that_do_not_match_the_column_count() {
+        let malformed = [TableSnapshot::new(
+            "students",
+            columns(2),
+            vec![vec![Cell::Text("Ada".into())]],
+        )];
+
+        assert!(matches!(
+            super::snapshot_compare(&malformed, &malformed, &JudgeConfig::default()),
+            Err(CompareError::InvalidRowWidth {
+                context,
+                row: 0,
+                expected: 2,
+                actual: 1,
+            }) if context == "expected snapshot `students`"
+        ));
+
+        let valid = [TableSnapshot::new(
+            "students",
+            columns(2),
+            vec![vec![
+                Cell::Text("Ada".into()),
+                Cell::Text("Lovelace".into()),
+            ]],
+        )];
+        assert!(matches!(
+            super::snapshot_compare(&valid, &malformed, &JudgeConfig::default()),
+            Err(CompareError::InvalidRowWidth { context, .. })
+                if context == "actual snapshot `students`"
+        ));
+    }
+
+    #[test]
+    fn duplicate_table_names_fail_closed() {
+        let config = JudgeConfig::default();
+        let a = TableSnapshot::new("students", columns(1), vec![vec![Cell::Text("A".into())]]);
+        let b = TableSnapshot::new("students", columns(1), vec![vec![Cell::Text("B".into())]]);
+        let (verdict, report) =
+            snapshot_compare(&[a.clone(), b.clone()], std::slice::from_ref(&b), &config);
+        assert_eq!(verdict, CompareVerdict::Wa);
+        assert_eq!(report.duplicate_tables, vec!["students".to_owned()]);
+        let (verdict, _) =
+            snapshot_compare(std::slice::from_ref(&a), &[b.clone(), a.clone()], &config);
+        assert_eq!(verdict, CompareVerdict::Wa);
+    }
+
+    #[test]
+    fn aggregated_samples_respect_the_global_limit() {
+        let expected: Vec<TableSnapshot> = (0..10)
+            .map(|i| {
+                let rows = (0..25)
+                    .map(|j| vec![Cell::Text(format!("{i}-{j}"))])
+                    .collect();
+                TableSnapshot::new(format!("t{i}"), columns(1), rows)
+            })
+            .collect();
+        let actual: Vec<TableSnapshot> = (0..10)
+            .map(|i| TableSnapshot::new(format!("t{i}"), columns(1), Vec::new()))
+            .collect();
+        let (_, report) = snapshot_compare(&expected, &actual, &JudgeConfig::default());
+        assert!(report.missing.len() <= 20);
+        assert!(report.truncated);
     }
 }

@@ -1,6 +1,5 @@
 [workspace]
 members = ["crates/*", "xtask"]
-
 resolver = "3"
 
 [workspace.package]
@@ -15,7 +14,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 base64 = "0.22"
-sqlparser = { version = "0.59", features = ["visitor"] }
+sqlparser = { version = "0.63", features = ["visitor", "derive-dialect"] }
 
 # 全工作空间统一的 lint 配置
 [workspace.lints.rust]

@@ -17,16 +17,15 @@ mod snapshot;
 mod types;
 
 pub use compare::{
-    CompareVerdict, DiffKind, DiffReport, DuplicateSample, FirstMismatch, RowSample,
-    compare_multiset, compare_ordered,
+    ColumnMismatch, ColumnNameMismatch, CompareError, CompareVerdict, DiffKind, DiffReport,
+    DuplicateSample, FirstMismatch, RowSample, TypeMismatch, compare_multiset, compare_ordered,
 };
-pub use normalize::{NormalizeError, normalize_cell, normalize_nullable_cell, normalize_row};
+pub use normalize::{NormalizeError, normalize_cell, normalize_nullable_cell};
 pub use policy::{
-    PolicyError, PolicyFeature, SqlPolicyError, StatementKind, ValidatedStatement,
-    validate_statement,
+    PolicyError, PolicyFeature, StatementKind, ValidatedStatement, validate_statement,
 };
-pub use snapshot::{TableDiff, TableSnapshot, snapshot_compare};
+pub use snapshot::{TableSnapshot, snapshot_compare};
 pub use types::{
-    Actual, Cell, ColumnMeta, ColumnNamePolicy, ComparisonMode, Expected, JudgeConfig, ResultSet,
-    Row, TaskType, TextPolicy, TypeFamily,
+    Actual, Cell, ColumnMeta, ColumnNamePolicy, Expected, JudgeConfig, ResultSet, Row, TaskType,
+    TypeFamily,
 };

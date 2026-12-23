@@ -3,6 +3,8 @@ name = "ferrisql-core"
 version.workspace = true      # 继承 [workspace.package] 里的 version
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [dependencies]
 serde = { workspace = true }
