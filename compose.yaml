@@ -1,0 +1,47 @@
+services:
+  server:
+    environment:
+      SERVER_ADDR: "0.0.0.0:3000"
+      DB_HOST: "db"
+      DB_PORT: "3306"
+      DB_NAME: "${DB_NAME:?请设置 DB_NAME}"
+      DB_USER: "${DB_USER:?请设置 DB_USER}"
+      DB_PASSWORD: "${DB_PASSWORD:?请设置 DB_PASSWORD}"
+    build:
+      context: .
+    ports:
+      - "127.0.0.1:3000:3000"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:?请设置 DB_NAME}
+      MYSQL_USER: ${DB_USER:?请设置 DB_USER}
+      MYSQL_PASSWORD: ${DB_PASSWORD:?请设置 DB_PASSWORD}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?请设置 MYSQL_ROOT_PASSWORD}
+    volumes:
+      - type: volume
+        source: mysql_data
+        target: /var/lib/mysql
+    healthcheck:
+      test:
+        ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 --protocol=TCP --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+volumes:
+  mysql_data:

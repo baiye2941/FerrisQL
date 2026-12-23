@@ -1,0 +1,7 @@
+target/
+.git/
+.agents/
+.winc/
+tmp/
+.env
+.env.*
