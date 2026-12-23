@@ -104,6 +104,7 @@ fn all_overrides_since_and_keeps_workspace_flags() -> io::Result<()> {
 fn standalone_commands_forward_arguments_to_cargo() -> io::Result<()> {
     for task in ["test", "clippy"] {
         let output = xtask()
+            .env("CARGO_TERM_COLOR", "never")
             .args([task, "-p", "xtask", "--", "--help"])
             .output()?;
         assert!(output.status.success(), "{output:?}");
