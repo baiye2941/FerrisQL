@@ -2,17 +2,34 @@ name: test
 
 on:
   push:
-    pull_request:
+  pull_request:
 
-permission:
+permissions:
   contents: read
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  format:
+  ci:
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
 
-      - name: 检查 Rust 格式
-        run: cargo fmt --all -- --check
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 缓存 Cargo 构建产物
+        uses: Swatinem/rust-cache@v2
+
+      - name: 工作区检查（fmt + clippy + test + doc）
+        run: cargo run --locked --package xtask -- ci
+
+      - name: 审计锁定的依赖（RustSec）
+        run: |
+          test -f Cargo.lock
+          cargo install --locked --version 0.22.2 cargo-audit
+          cargo audit --file Cargo.lock
