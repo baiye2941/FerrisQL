@@ -1,2 +1,5 @@
 [alias]
 xtask = "run --package xtask --"
+ci = "xtask ci"
+xlint = "xtask clippy"
+xtest = "xtask test"
